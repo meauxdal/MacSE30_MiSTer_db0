@@ -190,6 +190,7 @@ module tb_iici_machine;
   wire [15:0] late;
 
   iici_machine #(.FPU_UCODE("../../rtl/fpu/ucode/"), .IIXX(IIXX)) machine (
+    .moof_cells(18'd0), .moof_period(23'd0),
     .clk(clk_sys), .clk_k(clk_k), .clk_vid(clk_vid), .portrait(PORTRAIT[0]), .phi1(phi1), .phi2(phi2), .reset_n(reset_n), .bank_a(2'd2), .bank_b(2'd2), .cache_card(XCARD[1:0]),
     .mem_req(mem_req), .mem_we(mem_we), .mem_burst(mem_burst), .mem_addr(mem_addr), .mem_be(mem_be),
     .mem_wdata(mem_wdata), .mem_rdata(mem_rdata), .mem_ack(mem_ack), .mem_soon(SDRAM ? s_msoon : 1'b0), .mem_refresh(mem_refresh),

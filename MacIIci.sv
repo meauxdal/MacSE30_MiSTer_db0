@@ -79,7 +79,7 @@ localparam CONF_STR = {
 	"MACIICI;;",
 `endif
 	"-;",
-	"S0,DSKIMG,Mount Internal Floppy;",
+	"S0,DSKIMGMO*,Mount Internal Floppy;",
 	"-;",
 	"SC2,IMGVHD,Mount SCSI-0;",
 	"SC3,IMGVHD,Mount SCSI-1;",
@@ -329,6 +329,8 @@ wire        flp_reset_n = lock_s[1];
 wire        disk_in, img_ds, img_800k, img_tags, img_mfm, img_hd, flp_readonly, flp_loading, disk_eject;
 wire  [6:0] disk_cyl, trk_cyl;
 wire        trk_valid, trk_side, trk_bit;
+wire [22:0] moof_bytes, moof_period;
+wire [17:0] moof_cells;
 wire [17:0] trk_addr;
 wire        ld_req, ld_ack, en_req, en_ack;
 wire [23:0] ld_addr, en_addr;
@@ -359,6 +361,7 @@ se30_flp_loader flp_loader
 	.eject(disk_eject), .mac_reset_n(machine_reset_n),
 	.disk_in(disk_in), .img_ds(img_ds), .img_800k(img_800k), .img_tags(img_tags),
 	.img_mfm(img_mfm), .img_hd(img_hd),
+	.moof_bytes(moof_bytes), .moof_period(moof_period),
 	.readonly(flp_readonly), .loading(flp_loading),
 	.hdr_addr(hdr_addr), .hdr_data(hdr_data), .is_dc42(flp_dc42), .file_blks(flp_blks),
 	.dbg()
@@ -371,6 +374,7 @@ se30_flp_encoder flp_encoder
 	.img_mfm(img_mfm), .img_hd(img_hd),
 	.cyl(disk_cyl), .trk_cyl(trk_cyl), .trk_valid(trk_valid),
 	.trk_addr(trk_addr), .trk_side(trk_side), .trk_bit(trk_bit),
+	.moof_bytes(moof_bytes), .moof_cells(moof_cells),
 	.trk_we(trk_we), .trk_wbit(trk_wbit), .hold(enc_hold), .dec_addr(dec_addr), .dec_bit(dec_bit), .enc_idle(enc_idle),
 	.mem_req(en_req), .mem_addr(en_addr), .mem_rdata(en_rdata), .mem_ack(en_ack),
 	.dbg()
@@ -467,6 +471,7 @@ iici_machine #(.IIXX(IIXX)) machine
 	.adb_pm_we(adb_pm_we), .adb_pm_waddr(adb_pm_waddr), .adb_pm_wdata(adb_pm_wdata),
 	.disk_in(disk_in), .disk_eject(disk_eject), .disk_cyl(disk_cyl), .trk_cyl(trk_cyl), .trk_valid(trk_valid),
 	.trk_addr(trk_addr), .trk_side(trk_side), .trk_bit(trk_bit),
+	.moof_period(moof_period), .moof_cells(moof_cells),
 	.disk_wprot(disk_wprot), .disk_hd(img_hd), .trk_we(trk_we), .trk_wbit(trk_wbit), .trk_cells(trk_cells),
 	.arc_done(arc_done), .arc_side(arc_side), .arc_start(arc_start), .arc_end(arc_end), .arc_whole(arc_whole),
 	.scsi_img_mounted(img_mounted[4:2]), .scsi_img_blocks(img_size[40:9]),

@@ -125,6 +125,8 @@ module se30_fdhd #(
   output [17:0] trk_addr,              // the cell under the head, or being written
   output        trk_side,
   input         trk_bit,               // its bit, a clock after trk_addr
+  input  [17:0] moof_cells,            // captured length of the selected track
+  input  [22:0] moof_period,           // captured cell period, zero for a sector image
 
   input         hd,                    // the medium is high-density (plan 5.13)
   input         wprot,                 // the disk is write-protected (mounted read-only)
@@ -173,19 +175,25 @@ module se30_fdhd #(
       3'd3:    cells = 18'd55954;      // 525 rpm
       default: cells = 18'd49790;      // 590 rpm
     endcase
+    if (moof_period != 0 && trk_ok && moof_cells != 0) cells = moof_cells;
   end
   wire [18:0] lcell = mfm ? L_MFM : L_GCR;
-  reg  [18:0] acc;                     // units into the cell under the head
-  wire [18:0] acc_n = acc + U_FCLK;
-  wire        cell_end = c16_en && motor_on && acc_n >= lcell;   // the cell under the head ends
+  wire [22:0] rotation_period = moof_period != 0 ? moof_period : {4'd0, lcell};
+  reg  [22:0] acc;                     // units into the cell under the head
+  wire [22:0] acc_n = acc + {4'd0, U_FCLK};
+  wire        cell_end = c16_en && motor_on && acc_n >= rotation_period;
   reg         cs_q;                    // a cell began at the last FCLK: its bit is ready
   reg  [17:0] pos;                     // the cell under the head
   reg  [17:0] tacc;                    // /TACH: 120 toggles a revolution
+  wire [18:0] tach_n = {1'b0, tacc} + 19'd120;
   reg         tach;
   reg   [3:0] pulse;                   // FCLK left of RD's low pulse
   wire        index = pos < IDX;
 
   wire trk_ok  = trk_valid && trk_cyl == track;
+  wire moof_blank = moof_period != 0 && moof_cells == 0;
+  reg  [15:0] noise;
+  wire read_bit = moof_blank ? (noise[0] && noise[1]) : trk_bit;
   // disk_d as well: an arriving disk loads the spin-up a clock later, and
   // /READY must not dip for that clock
   wire data_ok = disk_in && disk_d && motor_on && trk_ok;
@@ -252,7 +260,7 @@ module se30_fdhd #(
       dir <= 0; motor_on <= 0; eject_latch <= 0; mfm <= 0; track <= 0;
       step_n <= 1; step_t <= 0; settle <= 0; spin <= 0;
       lstrb_d <= 0; disk_d <= 0; eject <= 0;
-      acc <= 0; cs_q <= 0; pos <= 0; tacc <= 0; tach <= 1; pulse <= 0;
+      acc <= 0; cs_q <= 0; pos <= 0; tacc <= 0; tach <= 1; pulse <= 0; noise <= 16'h0001;
       wr_q <= 0; rec <= 0; wrote <= 0; wcur <= 0; wt <= 0; wcount <= 0; pend1 <= 0; had_t <= 0;
       we_r <= 0; wbit_r <= 0; wa_r <= 0;
       arc_done <= 0; arc_side <= 0; arc_start <= 0; arc_end <= 0; arc_whole <= 0;
@@ -310,13 +318,15 @@ module se30_fdhd #(
         cs_q <= cell_end;
         if (motor_on) begin
           if (cell_end) begin
-            acc <= acc_n - lcell;
+            acc <= acc_n - rotation_period;
             pos <= (pos + 1'b1 >= cells) ? 18'd0 : pos + 1'b1;
-            if (tacc + 18'd120 >= cells) begin tacc <= tacc + 18'd120 - cells; tach <= !tach; end
-            else tacc <= tacc + 18'd120;
+            if (tacc >= cells) tacc <= 0;
+            else if (tach_n >= {1'b0, cells}) begin tacc <= tach_n[17:0] - cells; tach <= !tach; end
+            else tacc <= tach_n[17:0];
+            noise <= {noise[14:0], noise[15] ^ noise[13] ^ noise[12] ^ noise[10]};
           end else acc <= acc_n;
         end
-        if (motor_on && cs_q && trk_bit && !rec) pulse <= 4'd8;
+        if (motor_on && cs_q && read_bit && !rec) pulse <= 4'd8;
         else if (pulse != 0) pulse <= pulse - 1'b1;
       end
 

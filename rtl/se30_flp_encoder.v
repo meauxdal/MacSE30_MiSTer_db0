@@ -89,12 +89,14 @@ module se30_flp_encoder #(
   input             img_800k,          // the FILE's data region is 1600 blocks (its tags follow it)
   input             img_mfm,           // an MFM disk: the MFM formatter's track
   input             img_hd,            // ... 1.44 MB (18 sectors, 200,000 cells); else 720K (9, 100,000)
+  input      [22:0] moof_bytes,         // zero for a sector image
 
   input       [6:0] cyl,               // the drive's head
   output reg  [6:0] trk_cyl,           // what the buffers hold
   output reg        trk_valid,
   input      [17:0] trk_addr,          // the drive's port
   input             trk_side,
+  output     [17:0] moof_cells,         // selected side's bit count, zero for a blank track
   output reg        trk_bit,
   input             trk_we,            // the drive records trk_wbit there
   input             trk_wbit,
@@ -189,7 +191,7 @@ module se30_flp_encoder #(
   wire  [9:0] mlast = img_hd ? 10'd681 : 10'd653;  // a sector's last byte: gap 3 of 108 or 80
 
   // ------------------------------------------------------------ buffers
-  reg        tbuf [0:399999];                    // both sides' bitstreams
+  reg        tbuf [0:524287];                    // room for two 18-bit MOOF track lengths
   reg [15:0] sbuf [0:261];                       // a sector: 6 tag words, 256 data words
   reg  [7:0] cbuf [0:702];                       // its 703 data-field codes
 
@@ -197,7 +199,9 @@ module se30_flp_encoder #(
   // both in one clock (a read while writing would ask the M10K for the
   // old data on the same port, which true dual-port mode cannot give, and
   // Quartus then builds the buffer from registers; trk_bit holds instead)
-  wire [18:0] pa = trk_side ? SIDE1 + {1'b0, trk_addr} : {1'b0, trk_addr};
+  // Sector images use the decoder's original side stride.
+  wire [18:0] pa = moof_bytes != 0 ? {trk_side, trk_addr} :
+                   trk_side ? SIDE1 + {1'b0, trk_addr} : {1'b0, trk_addr};
   always @(posedge clk) begin
     if (trk_we) tbuf[pa] <= trk_wbit;
     else        trk_bit <= tbuf[pa];
@@ -205,7 +209,9 @@ module se30_flp_encoder #(
 
   // ------------------------------------------------------------ the build
   localparam S_IDLE = 4'd0, S_SIDE = 4'd1, S_FILL = 4'd2, S_LEAD = 4'd3, S_FETCH = 4'd4,
-             S_NIB = 4'd5, S_SUM = 4'd6, S_EMIT = 4'd7, S_DONE = 4'd8, S_MFM = 4'd9;
+             S_NIB = 4'd5, S_SUM = 4'd6, S_EMIT = 4'd7, S_DONE = 4'd8, S_MFM = 4'd9,
+             S_MAP = 4'd10, S_DESC = 4'd11, S_CHECK = 4'd12, S_BITS_FETCH = 4'd13,
+             S_BITS_COPY = 4'd14, S_BITS_END = 4'd15;
   reg  [3:0] st;
   reg [17:0] wptr;                               // the cell being written
   reg  [8:0] widx;                               // FETCH: the sector buffer's word
@@ -324,6 +330,20 @@ module se30_flp_encoder #(
   wire        mlastcell = (wptr + 1'b1 == cells);
   wire        leave = !disk_in || cyl != c;     // abandon the build (no request out)
 
+  // TMAP starts at byte 88 and has one entry per head on each cylinder.
+  // Each TRKS descriptor is four little-endian words at byte 256 + 8*n.
+  reg  [7:0] moof_track;
+  reg  [1:0] moof_field;
+  reg [15:0] moof_block, moof_blocks, moof_shift;
+  reg [31:0] moof_count;
+  reg [17:0] moof_cells0, moof_cells1;
+  wire [15:0] moof_le = {mem_rdata[7:0], mem_rdata[15:8]};
+  wire  [7:0] map_entry = bside ? mem_rdata[7:0] : mem_rdata[15:8];
+  wire [18:0] moof_word_count = ({1'b0, moof_count[17:0]} + 19'd15) >> 4;
+  wire [25:0] moof_end_byte = {1'b0, moof_block, 9'd0} +
+                              (({8'd0, moof_count[17:0]} + 26'd7) >> 3);
+  assign moof_cells = trk_side ? moof_cells1 : moof_cells0;
+
   always @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
       st <= S_IDLE; trk_valid <= 0; trk_cyl <= 7'h7F; mem_req <= 0; mem_addr <= 0;
@@ -332,6 +352,8 @@ module se30_flp_encoder #(
       ci <= 0; j <= 0; bk <= 0; j6 <= 0; cur <= 0; cbuf_ra <= 0;
       mm <= 0; ph <= 0; pd <= 0; mk <= 0; crc <= 16'hFFFF;
       tb_we <= 0; tb_a <= 0; tb_d <= 0; sb_we <= 0; sb_a <= 0; sb_d <= 0; cb_we <= 0; cb_a <= 0; cb_d <= 0;
+      moof_track <= 0; moof_field <= 0; moof_block <= 0; moof_blocks <= 0;
+      moof_shift <= 0; moof_count <= 0; moof_cells0 <= 0; moof_cells1 <= 0;
     end else begin
       tb_we <= 0; sb_we <= 0; cb_we <= 0;
       if (!disk_in) trk_valid <= 0;
@@ -346,7 +368,75 @@ module se30_flp_encoder #(
         S_SIDE: begin                            // a side begins
           wptr <= 0; slot <= 0; lcnt <= lead; lm <= lead_m;
           j <= 0; bk <= 0; ph <= 0; pd <= 0; mm <= 0; cur <= 8'h4E; mk <= 0;
-          st <= img_mfm ? S_MFM : (bside && !img_ds) ? S_FILL : S_LEAD;
+          if (moof_bytes != 0) st <= S_MAP;
+          else st <= img_mfm ? S_MFM : (bside && !img_ds) ? S_FILL : S_LEAD;
+        end
+
+        S_MAP: begin
+          if (mem_req) begin
+            if (mem_ack) begin
+              mem_req <= 0;
+              moof_track <= map_entry;
+              moof_field <= 0;
+              moof_count <= 0;
+              st <= map_entry < 8'd160 ? S_DESC : S_BITS_END;
+            end
+          end else if (!mem_ack) begin
+            mem_addr <= BASE + 24'd44 + {17'd0, c};
+            mem_req <= 1;
+          end
+        end
+
+        S_DESC: begin
+          if (mem_req) begin
+            if (mem_ack) begin
+              mem_req <= 0;
+              case (moof_field)
+                2'd0: moof_block <= moof_le;
+                2'd1: moof_blocks <= moof_le;
+                2'd2: moof_count[15:0] <= moof_le;
+                2'd3: begin moof_count[31:16] <= moof_le; st <= S_CHECK; end
+              endcase
+              moof_field <= moof_field + 1'b1;
+            end
+          end else if (!mem_ack) begin
+            mem_addr <= BASE + 24'd128 + {14'd0, moof_track, moof_field};
+            mem_req <= 1;
+          end
+        end
+
+        S_CHECK: begin
+          if (moof_count == 0 || moof_count[31:18] != 0 || moof_block < 16'd3 ||
+              moof_word_count > {moof_blocks, 8'd0} || moof_end_byte > {3'd0, moof_bytes}) begin
+            moof_count <= 0;
+            st <= S_BITS_END;
+          end else st <= S_BITS_FETCH;
+        end
+
+        S_BITS_FETCH: begin
+          if (mem_req) begin
+            if (mem_ack) begin
+              mem_req <= 0;
+              moof_shift <= mem_rdata;
+              st <= S_BITS_COPY;
+            end
+          end else if (!mem_ack) begin
+            mem_addr <= BASE + {moof_block, 8'd0} + {10'd0, wptr[17:4]};
+            mem_req <= 1;
+          end
+        end
+
+        S_BITS_COPY: begin
+          tb_we <= 1; tb_a <= {bside, wptr}; tb_d <= moof_shift[15];
+          moof_shift <= {moof_shift[14:0], 1'b0};
+          wptr <= wptr + 1'b1;
+          if (wptr + 1'b1 == moof_count[17:0]) st <= S_BITS_END;
+          else if (&wptr[3:0]) st <= S_BITS_FETCH;
+        end
+
+        S_BITS_END: begin
+          if (bside) begin moof_cells1 <= moof_count[17:0]; st <= S_DONE; end
+          else begin moof_cells0 <= moof_count[17:0]; bside <= 1; st <= S_SIDE; end
         end
 
         S_FILL: begin                            // side 1 of a single-sided disk: no flux
