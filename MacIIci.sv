@@ -345,7 +345,11 @@ wire        enc_hold, enc_idle, dec_bit, ds_eff, flp_dc42;
 wire [18:0] dec_addr;
 wire  [5:0] hdr_addr;
 wire [15:0] hdr_data;
-wire [12:0] flp_blks;
+wire [13:0] flp_blks;
+wire        sector_req, moof_req, moof_commit;
+wire [23:0] sector_addr, moof_addr;
+wire [15:0] sector_data, moof_data;
+wire [12:0] moof_lba;
 wire        de_req, de_ack, wr_req, wr_ack, cm_done, cm_ready;
 wire [23:0] de_addr, wr_addr;
 wire [15:0] de_wdata, wr_rdata;
@@ -375,6 +379,9 @@ se30_flp_encoder flp_encoder
 	.cyl(disk_cyl), .trk_cyl(trk_cyl), .trk_valid(trk_valid),
 	.trk_addr(trk_addr), .trk_side(trk_side), .trk_bit(trk_bit),
 	.moof_bytes(moof_bytes), .moof_cells(moof_cells),
+	.arc_done(arc_done), .moof_cancel(img_mounted[0] || flp_loading || disk_wprot),
+	.moof_wr_req(moof_req), .moof_wr_addr(moof_addr), .moof_wr_data(moof_data), .moof_wr_ack(de_ack),
+	.moof_commit(moof_commit), .moof_lba(moof_lba), .moof_ready(cm_ready),
 	.trk_we(trk_we), .trk_wbit(trk_wbit), .hold(enc_hold), .dec_addr(dec_addr), .dec_bit(dec_bit), .enc_idle(enc_idle),
 	.mem_req(en_req), .mem_addr(en_addr), .mem_rdata(en_rdata), .mem_ack(en_ack),
 	.dbg()
@@ -385,20 +392,25 @@ se30_flp_decoder flp_decoder
 	.clk(clk_sys), .reset_n(flp_reset_n),
 	.disk_in(disk_in), .loading(flp_loading), .write_ok(!disk_wprot),
 	.img_ds(img_ds), .img_800k(img_800k), .img_tags(img_tags), .img_mfm(img_mfm), .img_hd(img_hd), .ds_eff(ds_eff),
-	.arc_done(arc_done), .arc_side(arc_side), .arc_start(arc_start), .arc_end(arc_end),
+	.arc_done(arc_done && moof_bytes == 0), .arc_side(arc_side), .arc_start(arc_start), .arc_end(arc_end),
 	.arc_whole(arc_whole), .trk_cells(trk_cells), .cyl(disk_cyl),
 	.dec_addr(dec_addr), .dec_bit(dec_bit), .enc_idle(enc_idle), .hold(enc_hold),
-	.mem_req(de_req), .mem_addr(de_addr), .mem_wdata(de_wdata), .mem_ack(de_ack),
+	.mem_req(sector_req), .mem_addr(sector_addr), .mem_wdata(sector_data), .mem_ack(de_ack),
 	.cm_done(cm_done), .cm_blk(cm_blk), .cm_ready(cm_ready),
 	.dbg()
 );
+
+assign de_req = moof_req || sector_req;
+assign de_addr = moof_req ? moof_addr : sector_addr;
+assign de_wdata = moof_req ? moof_data : sector_data;
 
 se30_flp_sdwriter flp_sdwriter
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
 	.img_mounted(img_mounted[0]), .loading(flp_loading), .write_ok(!disk_wprot),
 	.dc42(flp_dc42), .img_tags(img_tags), .img_800k(img_800k), .file_blks(flp_blks),
-	.cm_done(cm_done), .cm_blk(cm_blk), .cm_ready(cm_ready),
+	.moof(moof_bytes != 0),
+	.cm_done(moof_commit || cm_done), .cm_blk(moof_commit ? moof_lba : {1'b0, cm_blk}), .cm_ready(cm_ready),
 	.flush_req(disk_eject),
 	.hdr_addr(hdr_addr), .hdr_data(hdr_data),
 	.mem_req(wr_req), .mem_addr(wr_addr), .mem_rdata(wr_rdata), .mem_ack(wr_ack),

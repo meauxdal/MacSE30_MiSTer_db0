@@ -89,7 +89,7 @@ module se30_flp_loader #(
   input       [5:0] hdr_addr,          // the header store, for the writer
   output reg [15:0] hdr_data,          // registered
   output            is_dc42,
-  output     [12:0] file_blks,
+  output     [13:0] file_blks,
 
   output     [15:0] dbg
 );
@@ -130,6 +130,7 @@ module se30_flp_loader #(
   reg  [3:0] moof_magic;
   reg  [5:0] moof_chunks;
   reg  [7:0] moof_version, moof_type, moof_timing;
+  reg        moof_protected;
   wire       moof_file = &moof_magic;
   wire       moof_valid = moof_file && (&moof_chunks) && moof_version == 8'd1 &&
                           moof_type >= 8'd1 && moof_type <= 8'd3 && size_l >= 64'd1536;
@@ -216,6 +217,7 @@ module se30_flp_loader #(
       img_mfm <= 0; img_hd <= 0;
       moof_magic <= 0; moof_chunks <= 0; moof_version <= 0; moof_type <= 0; moof_timing <= 0;
       moof_bytes <= 0; moof_period <= 0;
+      moof_protected <= 0;
       dc42 <= 0; dc42_name_ok <= 0; dc42_fmt <= 0; dc42_dsize <= 0; dc42_tsize <= 0;
       mount_pending <= 0; pend_size <= 0; pend_ro <= 0; size_l <= 0; held <= 0;
       sec_total <= 0; file_word <= 0; drain_idx <= 0; old_ack <= 0;
@@ -270,6 +272,7 @@ module se30_flp_loader #(
           8'd6:   moof_chunks[0] <= sw_data == 16'h494E; // IN
           8'd7:   moof_chunks[1] <= sw_data == 16'h464F; // FO
           8'd10:  begin moof_version <= sw_data[15:8]; moof_type <= sw_data[7:0]; end
+          8'd11:  moof_protected <= |sw_data[15:8];
           8'd12:  moof_timing <= sw_data[15:8];
           8'd40:  moof_chunks[2] <= sw_data == 16'h544D; // TM
           8'd41:  moof_chunks[3] <= sw_data == 16'h4150; // AP
@@ -311,6 +314,7 @@ module se30_flp_loader #(
             img_ds <= 0; img_800k <= 0; img_tags <= 0; img_mfm <= 0; img_hd <= 0;
             moof_magic <= 0; moof_chunks <= 0; moof_version <= 0; moof_type <= 0; moof_timing <= 0;
             moof_bytes <= 0; moof_period <= 0;
+            moof_protected <= 0;
             if (pend_size != 64'd0 && pend_size <= 64'd4194304) begin
               // CEIL, not floor: a DC42 file is 84 + payload bytes and
               // never ends on a block boundary, so a floor drops the last
@@ -389,7 +393,7 @@ module se30_flp_loader #(
             img_mfm  <= moof_file ? (moof_valid && moof_hd) : mfm;
             img_hd   <= moof_file ? (moof_valid && moof_hd) : (mfm && is1440);
             if (moof_valid) begin
-              readonly <= 1;
+              readonly <= readonly || moof_protected || moof_hd;
               moof_bytes <= size_l[22:0];
               moof_period <= moof_ticks * 23'd19584;  // 125 ns at 15.6672 MHz
             end
@@ -407,7 +411,7 @@ module se30_flp_loader #(
   end
 
   assign is_dc42   = dc42;
-  assign file_blks = sec_total[12:0];
+  assign file_blks = sec_total[13:0];
   assign dbg = {disk_in, loading, img_ds, img_800k, img_tags, dc42, state, sd_lba[6:0]};
 
 endmodule

@@ -205,12 +205,13 @@ module se30_fdhd #(
   wire rd_reg  = (MFM_WRITE && mfm && !wrreq_n) ? (motor_on && index) : rd_data;
 
   // ------------------------------------------------------ recording
-  wire        gate    = !enbl_n && !wrreq_n && data_ok && !wprot;
+  wire        gate    = !enbl_n && !wrreq_n && data_ok && !wprot && !moof_blank;
   reg         wr_q;                    // WRTDATA a clock ago
   reg         rec;                     // a recording is open
   reg         wrote;                   // ... and has written a cell
   reg  [17:0] wcur;                    // the write cursor: the last cell written
-  reg  [18:0] wt;                      // units since the last transition, less the cells written 0 since
+  reg  [22:0] wt;                      // units since the last transition, less the cells written 0 since
+  reg  [17:0] rec_cells;               // length of the MOOF track when the gate opened
   reg  [17:0] wcount;                  // cells written, saturating at a revolution
   reg         pend1;                   // a 1 owed to the cell after the cursor
   reg         had_t;                   // a transition since the gate opened
@@ -218,10 +219,12 @@ module se30_fdhd #(
   reg  [17:0] wa_r;
   wire        side_moved = rec && arc_side != sel;
   wire        edge_ev = wrdata != wr_q;
-  wire [17:0] wnext   = (wcur + 1'b1 >= cells) ? 18'd0 : wcur + 1'b1;
-  wire [18:0] wt_n    = c16_en ? wt + U_FCLK : wt;
-  wire        zero_due = rec && (wt_n >= lcell + {1'b0, lcell[18:1]});  // 1.5 cells and no transition
-  wire        trans   = rec && edge_ev && (!had_t || wt_n >= {1'b0, lcell[18:1]}); // not within half a cell of the last
+  wire [17:0] write_cells = moof_period != 0 ? rec_cells : cells;
+  wire [22:0] half_cell = {1'b0, rotation_period[22:1]};
+  wire [17:0] wnext   = (wcur + 1'b1 >= write_cells) ? 18'd0 : wcur + 1'b1;
+  wire [22:0] wt_n    = c16_en ? wt + {4'd0, U_FCLK} : wt;
+  wire        zero_due = rec && (wt_n >= rotation_period + half_cell); // 1.5 cells and no transition
+  wire        trans   = rec && edge_ev && (!had_t || wt_n >= half_cell);
   assign trk_we   = we_r;
   assign trk_wbit = wbit_r;
 
@@ -262,6 +265,7 @@ module se30_fdhd #(
       lstrb_d <= 0; disk_d <= 0; eject <= 0;
       acc <= 0; cs_q <= 0; pos <= 0; tacc <= 0; tach <= 1; pulse <= 0; noise <= 16'h0001;
       wr_q <= 0; rec <= 0; wrote <= 0; wcur <= 0; wt <= 0; wcount <= 0; pend1 <= 0; had_t <= 0;
+      rec_cells <= 0;
       we_r <= 0; wbit_r <= 0; wa_r <= 0;
       arc_done <= 0; arc_side <= 0; arc_start <= 0; arc_end <= 0; arc_whole <= 0;
     end else begin
@@ -278,12 +282,15 @@ module se30_fdhd #(
       we_r     <= 0;
       if (!rec) begin
         pend1 <= 0;
-        if (gate) begin rec <= 1; wrote <= 0; had_t <= 0; arc_side <= sel; wcur <= pos; wt <= 0; wcount <= 0; end
+        if (gate) begin
+          rec <= 1; wrote <= 0; had_t <= 0; arc_side <= sel;
+          rec_cells <= cells; wcur <= pos; wt <= 0; wcount <= 0;
+        end
       end else if (!gate || side_moved) begin
         rec <= 0;
         if (wrote || pend1) begin
           arc_done  <= 1;
-          arc_whole <= (wcount + 1'b1 >= cells);
+          arc_whole <= (wcount + 1'b1 >= write_cells);
         end
         if (pend1) begin we_r <= 1; wa_r <= wnext; wbit_r <= 1; arc_end <= wnext; end
       end else begin
@@ -293,17 +300,17 @@ module se30_fdhd #(
           we_r <= 1; wa_r <= wnext; wcur <= wnext; arc_end <= wnext;
           if (!wrote) arc_start <= wnext;
           wrote <= 1;
-          if (wrote && wcount != cells) wcount <= wcount + 1'b1;
+          if (wrote && wcount != write_cells) wcount <= wcount + 1'b1;
           if (pend1) begin                        // the owed 1
             wbit_r <= 1; pend1 <= 0;
-            if (trans) wt <= 19'd0;               // (a third event this soon is the same transition)
+            if (trans) wt <= 0;                   // (a third event this soon is the same transition)
           end else if (zero_due) begin            // a cell with no transition
-            wbit_r <= 0; wt <= wt_n - lcell;
+            wbit_r <= 0; wt <= wt_n - rotation_period;
             if (trans) begin                      // the transition's 1 goes next clock,
-              pend1 <= 1; wt <= 19'd0;            // and its interval starts now
+              pend1 <= 1; wt <= 0;                // and its interval starts now
             end
           end else begin                          // a transition
-            wbit_r <= 1; wt <= 19'd0;
+            wbit_r <= 1; wt <= 0;
           end
         end
       end
@@ -363,7 +370,7 @@ module se30_fdhd #(
   assign cyl       = track;
   assign trk_cells = cells;
   assign trk_addr  = we_r ? wa_r : pos;
-  assign trk_side = sel;
+  assign trk_side = (moof_period != 0 && we_r) ? arc_side : sel;
 
   assign dbg = {motor_on, dir, eject_latch, mfm, disk_in, !ready, !step_n, settle != 0, spin != 0, track};
 
