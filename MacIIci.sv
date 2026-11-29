@@ -79,10 +79,10 @@ localparam CONF_STR = {
 	"MACIICI;;",
 `endif
 	"-;",
-	"S0,DSKIMGMO*,Mount Internal Floppy;",
+	"S0,DSKIM*MO*,Mount Internal Floppy;",
 	"-;",
-	"SC2,IMGVHD,Mount SCSI-0;",
-	"SC3,IMGVHD,Mount SCSI-1;",
+	"SC2,IMGVHDHDA,Mount SCSI-0;",
+	"SC3,IMGVHDHDA,Mount SCSI-1;",
 	"SC4,ISOTO*,Mount CD-ROM;",
 	"-;",
 	"SC5,NVR,Mount PRAM;",
