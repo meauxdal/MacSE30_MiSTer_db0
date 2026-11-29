@@ -385,7 +385,7 @@ module se30_flp_encoder #(
   wire [17:0] save_cells = save_side ? moof_cells1 : moof_cells0;
   wire [15:0] save_tail = save_side ? moof_tail1 : moof_tail0;
   wire save_at_end = save_pos + 1'b1 == save_cells;
-  wire save_cell = moof_bytes != 0 && !img_mfm && !moof_cancel &&
+  wire save_cell = moof_bytes != 0 && !moof_cancel &&
                    trk_we && moof_cells != 0 && trk_addr < moof_cells;
   wire [6:0] written_block = {moof_side, trk_addr[17:12]};
   assign save_busy = save_state != W_IDLE;

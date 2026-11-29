@@ -25,7 +25,7 @@ See [Lineage and thanks](#lineage-and-thanks) for the people whose work this bui
 - **Display:** the SE/30's built-in 512×342 black-and-white screen; on the IIcx, Apple's
   Macintosh II Video Card: 640×480 in black and white, or 4, 16 or 256 colours or greys
 - **Sound** (Apple Sound Chip)
-- **Floppy disks:** 400K/800K GCR and 720K/1.44 MB MFM, raw or DiskCopy 4.2 (read/write), plus MOOF bitstreams (read-only)
+- **Floppy disks:** 400K/800K GCR and 720K/1.44 MB MFM in raw or DiskCopy 4.2 images, plus 400K/800K GCR and 1.44 MB MFM MOOF bitstreams (read/write)
 - **SCSI hard disks** on IDs 0 and 1 (read/write, boot)
 - **CD-ROM drive** on SCSI ID 3 (data discs)
 - **ADB keyboard and mouse**
@@ -69,8 +69,9 @@ The SE/30 and the IIcx share `boot0.rom` and `boot2.rom`.
 
 The internal drive takes raw (`.dsk` / `.img`) and DiskCopy 4.2 images. Writes to these
 formats go back to the image on the SD card. SE/30, IIcx, IIci and IIxx also mount
-read-only `.moof` bitstream images up to 4 MiB. The drive plays 400K and 800K GCR or
-1.44 MB MFM bitstreams. Flux tracks play as blank tracks.
+`.moof` bitstream images up to 4 MiB. Writes to mapped 400K and 800K GCR and
+1.44 MB MFM tracks go back to the image on the SD card. Unmapped tracks and
+flux tracks play as blank tracks.
 
 Eject a disk from within the Mac before mounting another one.
 A disk mounted while another is still in the drive waits until the Mac ejects the old

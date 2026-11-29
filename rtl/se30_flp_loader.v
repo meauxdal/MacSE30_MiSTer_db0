@@ -393,7 +393,7 @@ module se30_flp_loader #(
             img_mfm  <= moof_file ? (moof_valid && moof_hd) : mfm;
             img_hd   <= moof_file ? (moof_valid && moof_hd) : (mfm && is1440);
             if (moof_valid) begin
-              readonly <= readonly || moof_protected || moof_hd;
+              readonly <= readonly || moof_protected;
               moof_bytes <= size_l[22:0];
               moof_period <= moof_ticks * 23'd19584;  // 125 ns at 15.6672 MHz
             end

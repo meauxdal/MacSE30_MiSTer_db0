@@ -178,7 +178,12 @@ module se30_fdhd #(
     if (moof_period != 0 && trk_ok && moof_cells != 0) cells = moof_cells;
   end
   wire [18:0] lcell = mfm ? L_MFM : L_GCR;
-  wire [22:0] rotation_period = moof_period != 0 ? moof_period : {4'd0, lcell};
+  reg         rec;                     // a recording is open
+  // An HD MOOF plays at the capture's rate. During a write the SWIM
+  // sends nominal HD cells, so run both the recorder and the index at
+  // that rate while keeping the mapped track's cell count.
+  wire [22:0] rotation_period = moof_period != 0 && !(rec && hd && mfm)
+                                ? moof_period : {4'd0, lcell};
   reg  [22:0] acc;                     // units into the cell under the head
   wire [22:0] acc_n = acc + {4'd0, U_FCLK};
   wire        cell_end = c16_en && motor_on && acc_n >= rotation_period;
@@ -205,9 +210,9 @@ module se30_fdhd #(
   wire rd_reg  = (MFM_WRITE && mfm && !wrreq_n) ? (motor_on && index) : rd_data;
 
   // ------------------------------------------------------ recording
-  wire        gate    = !enbl_n && !wrreq_n && data_ok && !wprot && !moof_blank;
+  wire        gate    = !enbl_n && !wrreq_n && data_ok && !wprot && !moof_blank &&
+                        (moof_period == 0 || !hd || mfm);
   reg         wr_q;                    // WRTDATA a clock ago
-  reg         rec;                     // a recording is open
   reg         wrote;                   // ... and has written a cell
   reg  [17:0] wcur;                    // the write cursor: the last cell written
   reg  [22:0] wt;                      // units since the last transition, less the cells written 0 since

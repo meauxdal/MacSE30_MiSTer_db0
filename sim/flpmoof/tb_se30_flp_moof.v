@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
 
-// Run with Icarus and rtl/se30_{flp_loader,flp_encoder,fdhd,flp_sdwriter,flp_dkmux}.v.
+// Run with Icarus and rtl/se30_{flp_loader,flp_encoder,fdhd,flp_sdwriter,flp_dkmux,swim}.v.
 // +ar_capture=<file> uses the local 75080-cell Alternate Reality capture.
+// +mfm_write formats both HD heads and rewrites a sector through the SWIM.
 module tb_se30_flp_moof;
   localparam [23:0] BASE = 24'h800000;
   localparam integer FILE_MAX = 700000;
@@ -58,9 +59,23 @@ module tb_se30_flp_moof;
   reg [3:0] ph = 0;
   reg wrreq_n = 1;
   reg wrdata = 0;
+  reg use_swim = 0;
+  reg [3:0] swim_rs = 0;
+  reg [7:0] swim_wdata = 0;
+  reg swim_strobe = 0;
+  wire [7:0] swim_rdata;
+  wire [3:0] swim_ph, swim_oe;
+  wire [3:0] swim_pins = swim_ph | ~swim_oe;
+  wire swim_en_n, swim_req_n, swim_data;
   wire [6:0] cyl, buffered_cyl;
   wire valid, track_bit, trk_we, trk_wbit, trk_side, sense;
   wire [17:0] addr, moof_cells, revolution;
+  se30_swim swim (
+    .clk(clk), .c16_en(fclk), .reset_n(reset_n), .sel(use_swim),
+    .strobe(swim_strobe), .rs(swim_rs), .wdata(swim_wdata), .rdata(swim_rdata),
+    .ph_out(swim_ph), .ph_oe(swim_oe), .ph_in(swim_pins), .sense(sense),
+    .enbl1_n(swim_en_n), .wrreq_n(swim_req_n), .wrdata(swim_data)
+  );
   se30_flp_encoder encoder (
     .clk(clk), .reset_n(reset_n), .disk_in(disk_in),
     .img_ds(img_ds), .img_tags(img_tags), .img_800k(img_800k),
@@ -75,10 +90,12 @@ module tb_se30_flp_moof;
   );
   se30_fdhd drive (
     .clk(clk), .c16_en(fclk), .reset_n(reset_n),
-    .enbl_n(1'b0), .ph(ph), .sel(side), .sense(sense), .disk_in(disk_in), .eject(eject),
+    .enbl_n(use_swim && swim_en_n), .ph(use_swim ? swim_pins : ph),
+    .sel(side), .sense(sense), .disk_in(disk_in), .eject(eject),
     .cyl(cyl), .trk_cyl(buffered_cyl), .trk_valid(valid),
     .trk_addr(addr), .trk_bit(track_bit), .moof_cells(moof_cells), .moof_period(moof_period),
-    .hd(img_hd), .wprot(readonly), .wrreq_n(wrreq_n), .wrdata(wrdata),
+    .hd(img_hd), .wprot(readonly), .wrreq_n(use_swim ? swim_req_n : wrreq_n),
+    .wrdata(use_swim ? swim_data : wrdata),
     .trk_we(trk_we), .trk_wbit(trk_wbit), .trk_side(trk_side), .trk_cells(revolution), .arc_done(arc_done)
   );
   se30_flp_sdwriter writer (
@@ -259,9 +276,230 @@ module tb_se30_flp_moof;
     end
   endtask
 
-  integer i, fd, length, fclks, cell_pos;
+  // Use the ROM's ISM parameters and write sequences from sim/mfmwrite.
+  reg [7:0] q;
+  task swim_access(input [3:0] rs, input [7:0] value);
+    begin
+      @(negedge clk);
+      if (!fclk) @(negedge clk);
+      swim_rs = rs; swim_wdata = value; swim_strobe = 1;
+      #1 q = swim_rdata;
+      @(negedge clk); swim_strobe = 0;
+      repeat (24) @(negedge clk);
+    end
+  endtask
+
+  task swim_cmd(input [2:0] command);
+    begin
+      swim_access(4, {5'b11110, command});
+      swim_access(4, {5'b11111, command});
+      swim_access(4, {5'b11110, command});
+    end
+  endtask
+
+  task swim_init;
+    integer p;
+    reg [127:0] params;
+    begin
+      use_swim = 1;
+      swim_access(8, 0); swim_access(13, 0); swim_access(15, 8'h17);
+      swim_access(14, 0); swim_access(12, 0); swim_access(13, 0);
+      swim_access(15, 8'h57); swim_access(15, 8'h17);
+      swim_access(15, 8'h57); swim_access(15, 8'h57);
+      if (!swim.ism) $fatal(1, "SWIM did not enter ISM mode");
+      swim_access(6, 8'h38); swim_access(5, 8'h20);
+      params = 128'h3B571B97_19192F2F_1B1B1818_2E2E4118;
+      for (p = 0; p < 16; p = p + 1) swim_access(3, params[8*p +: 8]);
+      swim_access(7, 8'h82);
+      swim_cmd(3'b010); // motor on
+      side = 1;
+      swim_cmd(3'b001); // mode latch, MFM
+      if (!drive.mfm) $fatal(1, "drive did not enter MFM mode");
+    end
+  endtask
+
+  task mfm_start(input [7:0] fill);
+    begin
+      swim_access(10, 0); swim_access(6, 8'h18); swim_access(7, 8'h10);
+      swim_access(7, 8'h01); swim_access(6, 8'h01); swim_access(10, 0);
+      swim_access(0, fill); swim_access(0, fill); swim_access(7, 8'h08);
+    end
+  endtask
+
+  reg [7:0] hs;
+  task mfm_byte(input [3:0] rs, input [7:0] value);
+    begin
+      repeat (50) @(negedge clk);
+      swim_access(15, 0);
+      while (!q[7]) swim_access(15, 0);
+      hs = q;
+      if (hs[5]) $fatal(1, "SWIM write error");
+      swim_access(rs, value);
+    end
+  endtask
+
+  task mfm_gap(input integer count, input [7:0] value);
+    repeat (count) mfm_byte(0, value);
+  endtask
+
+  task mfm_mark(input [7:0] value);
+    begin
+      repeat (3) mfm_byte(1, 8'hA1);
+      mfm_byte(0, value);
+    end
+  endtask
+
+  task mfm_stop;
+    begin
+      swim_access(6, 8'h18); swim_access(10, 0);
+      if (q != 0) $fatal(1, "SWIM error register %h", q);
+    end
+  endtask
+
+  function [7:0] replacement(input integer n);
+    replacement = ((n * 5 + 8'h33) ^ (n >> 4)) & 8'hFF;
+  endfunction
+
+  task mfm_format(input integer head, input integer count);
+    integer sec;
+    begin
+      side = head;
+      swim_access(4, 8'hF4);
+      // Start just before index, then keep writing through the next index.
+      @(negedge clk); drive.pos = count - 1024; drive.acc = 0;
+      mfm_start(8'h4E);
+      mfm_byte(0, 8'h4E);
+      while (hs[3]) mfm_byte(0, 8'h4E);
+      while (!hs[3]) mfm_byte(0, 8'h4E);
+      $display("formatting HD head %0d from index", head);
+      mfm_gap(32, 8'h4E);
+      for (sec = 1; sec <= 18; sec = sec + 1) begin
+        mfm_gap(12, 0); mfm_mark(8'hFE);
+        mfm_byte(0, 0); mfm_byte(0, head); mfm_byte(0, sec); mfm_byte(0, 2);
+        mfm_byte(2, 0); mfm_gap(22, 8'h4E);
+        mfm_gap(12, 0); mfm_mark(8'hFB);
+        mfm_gap(512, 8'hF6); mfm_byte(2, 0); mfm_gap(108, 8'h4E);
+      end
+      if (hs[3]) $fatal(1, "track wrapped before all sectors were formatted");
+      while (!hs[3]) mfm_byte(0, 8'h4E);
+      mfm_stop;
+      $display("finished HD head %0d at index", head);
+    end
+  endtask
+
+  // Decode the remounted cylinder buffer independently of the write monitor.
+  // Sliding sync permits any bit alignment and the CRC covers the marks.
+  task check_mfm(input integer head, input integer count, input integer rewritten,
+                 output integer splice);
+    integer bitpos, sec, field, n, b;
+    reg [47:0] sync;
+    reg [7:0] word_data, want_data;
+    reg [15:0] crc;
+    begin
+      sec = 1; field = 0; sync = 0; splice = 0;
+      for (bitpos = 0; bitpos < count && sec <= 18; bitpos = bitpos + 1) begin
+        sync = {sync[46:0], encoder.tbuf[head*262144 + bitpos]};
+        if (sync == 48'h448944894489) begin
+          if (field == 1 && sec == 7) splice = bitpos - 47 - 12*16;
+          crc = 16'hCDB4; // CRC-CCITT after three A1 bytes
+          for (n = 0; n < (field == 0 ? 7 : 515); n = n + 1) begin
+            if (bitpos + 16 >= count) $fatal(1, "MFM field crossed index");
+            for (b = 0; b < 8; b = b + 1) begin
+              bitpos = bitpos + 2;
+              word_data = {word_data[6:0], encoder.tbuf[head*262144 + bitpos]};
+              crc = (crc << 1) ^ ((crc[15] ^ word_data[0]) ? 16'h1021 : 16'h0000);
+            end
+            if (field == 0) begin
+              case (n)
+                0: want_data = 8'hFE;
+                1: want_data = 0;
+                2: want_data = head;
+                3: want_data = sec;
+                4: want_data = 2;
+              endcase
+            end else if (n == 0) want_data = 8'hFB;
+            else want_data = (sec == rewritten) ? replacement(n-1) : 8'hF6;
+            if (n < (field == 0 ? 5 : 513) && word_data !== want_data)
+              $fatal(1, "MFM head %0d sector %0d field %0d byte %0d: %h != %h",
+                     head, sec, field, n, word_data, want_data);
+          end
+          if (crc !== 0) $fatal(1, "MFM CRC on head %0d sector %0d field %0d", head, sec, field);
+          if (field == 1) sec = sec + 1;
+          field = 1 - field; sync = 0;
+        end
+      end
+      if (sec != 19) $fatal(1, "head %0d: found %0d of 18 MFM sectors", head, sec-1);
+    end
+  endtask
+
+  task mfm_remount;
+    integer j;
+    begin
+      side = 0;
+      swim_cmd(3'b111);
+      if (disk_in) $fatal(1, "MFM eject did not clear disk-in");
+      while (encoder.save_busy || encoder.dirty_blocks != 0 || commit || writer_busy)
+        @(negedge clk);
+      expected_block = -1;
+      for (j = 0; j < length; j = j + 1)
+        if (image[j] !== expected_image[j]) $fatal(1, "MFM file byte %0d", j);
+      mount(length);
+      wait (valid);
+      @(negedge clk);
+    end
+  endtask
+
+  task test_mfm;
+    integer j, splice, side0_splice;
+    begin
+      for (j = 0; j < length; j = j + 1) expected_image[j] = image[j];
+      {expected_image[8], expected_image[9], expected_image[10], expected_image[11]} = 0;
+      swim_init;
+      expected_block = 3;
+      mfm_format(0, 200003);
+      expected_block = 52;
+      mfm_format(1, 199989);
+      mfm_remount;
+      check_mfm(0, 200003, 0, side0_splice);
+      check_mfm(1, 199989, 0, splice);
+      $display("formatted and remounted both HD heads with 36 CRC-valid sectors");
+
+      // Put the gate just ahead of the old data sync, in the ID-to-data gap.
+      side = 0;
+      swim_access(4, 8'hF5);
+      @(negedge clk); drive.pos = side0_splice - 8; drive.acc = 0;
+      expected_block = 3;
+      block_writes = 0;
+      mfm_start(0);
+      mfm_gap(10, 0); mfm_mark(8'hFB);
+      for (j = 0; j < 512; j = j + 1) mfm_byte(0, replacement(j));
+      mfm_byte(2, 0); mfm_gap(4, 8'h4E);
+      mfm_stop;
+      mfm_remount;
+      check_mfm(0, 200003, 7, splice);
+      check_mfm(1, 199989, 0, splice);
+      $display("rewrote and remounted HD sector 7 with valid CRC and all neighbors intact");
+
+      use_swim = 0;
+      mount(0);
+      host_readonly = 1;
+      mount(length);
+      wait (valid);
+      if (!readonly) $fatal(1, "HD host write protection ignored");
+      record_cells(0);
+      mount(0);
+      host_readonly = 0;
+      image[22] = 1;
+      mount(length);
+      wait (valid);
+      if (!readonly) $fatal(1, "HD INFO write protection ignored");
+      record_cells(0);
+    end
+  endtask
+
+  integer i, fd, length, fclks, cell_pos, mfm_ticks;
   reg [2047:0] path;
-  reg use_capture;
+  reg use_capture, mfm_write;
   initial begin
     for (i = 0; i < 27136; i = i + 1) image[i] = 0;
     {image[0], image[1], image[2], image[3], image[4], image[5], image[6], image[7]} = 64'h4D4F4F46FF0A0D0A;
@@ -282,6 +520,15 @@ module tb_se30_flp_moof;
     descriptor(5, 53, 1, 4097); // larger than its block and outside the file
     for (i = 1536; i < 27136; i = i + 1) image[i] = 8'hA5;
     length = 27136;
+    mfm_write = $test$plusargs("mfm_write");
+    if (mfm_write) begin
+      if ($value$plusargs("timing=%d", mfm_ticks)) image[24] = mfm_ticks;
+      image[8] = 8'hAB;
+      image[11] = 8'hCD;
+      descriptor(2, 52, 49, 199989);
+      length = 101*512;
+      for (i = 27136; i < length; i = i + 1) image[i] = 8'hA5;
+    end
     use_capture = $value$plusargs("ar_capture=%s", path);
     if (use_capture) begin
       host_readonly = 1;
@@ -295,10 +542,15 @@ module tb_se30_flp_moof;
     repeat (3) @(negedge clk);
     reset_n = 1;
     mount(length);
-    if (!disk_in || !readonly || moof_bytes !== length[22:0] || img_tags || img_800k)
+    if (!disk_in || readonly !== use_capture || moof_bytes !== length[22:0] || img_tags || img_800k)
       $fatal(1, "MOOF geometry or write protection");
     $display("mounted %0d bytes", length);
     wait (valid);
+    if (mfm_write) begin
+      test_mfm;
+      $display("==== PASS: HD MFM MOOF writeback");
+      $finish;
+    end
     strobe(3'b010); // motor on
     ph = 4; // RDDATA for the selected side
     if (!use_capture) begin
@@ -392,5 +644,5 @@ module tb_se30_flp_moof;
     $display("==== PASS: MOOF loader, track buffer and drive");
     $finish;
   end
-  initial #50000000 $fatal(1, "MOOF test timed out");
+  initial #170000000 $fatal(1, "MOOF test timed out");
 endmodule
